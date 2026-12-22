@@ -10,6 +10,7 @@ import { parseText, VTTCue } from "media-captions";
 import { manual } from "../../net/src/mock.ts";
 import { defined } from "./defined.test-util.ts";
 import { browser, DECODE, PACKET, QUANTUM_MS, RATE } from "./playback.test-util.ts";
+import { parseVtt } from "./text/vtt.ts";
 
 // Skip only the Vite URL loader. The node runs the actual processor.
 mock.module("./audio/render-worklet.ts?worklet", () => ({ default: async () => "blob:render" }));
@@ -27,7 +28,7 @@ class Captions {
 	}
 	destroy() {}
 }
-mock.module("./text/captions.ts", () => ({ CaptionsRenderer: Captions, OVERLAY_CSS: "", VTTCue, parseText }));
+mock.module("./text/captions.ts", () => ({ CaptionsRenderer: Captions, OVERLAY_CSS: "", VTTCue, parseText, parseVtt }));
 
 // Just enough of an element to hold a caption overlay.
 const element = () => ({ style: {}, appendChild() {}, remove() {} });
