@@ -424,19 +424,31 @@ class Decoder {
 	}
 
 	// One style's attributes with its chain applied, memoized so each style is resolved once per
-	// document whatever references it; a document with a cycle is refused.
+	// document whatever references it; a document with a cycle is refused. An explicit stack, not
+	// recursion, so a long chain fits any engine's call stack.
 	#chain(id: string): Map<string, string> {
-		const done = this.#chains.get(id);
-		if (done) return done;
-		const style = this.#styles.get(id);
-		if (!style) return new Map();
-		// A cycle makes the result depend on which style is read first, so it is refused.
-		if (this.#resolving.has(id)) throw new Error(`TTML style ${id} is part of a cycle`);
-		this.#resolving.add(id);
-		const out = this.#attributes(style);
-		this.#resolving.delete(id);
-		this.#chains.set(id, out);
-		return out;
+		if (!this.#styles.has(id)) return new Map();
+		const stack = [id];
+		while (stack.length > 0) {
+			const top = stack[stack.length - 1];
+			const style = this.#styles.get(top);
+			if (!style || this.#chains.has(top)) {
+				stack.pop();
+				continue;
+			}
+			const pending = refs(style).filter((ref) => this.#styles.has(ref) && !this.#chains.has(ref));
+			if (pending.length === 0) {
+				// Every referenced style is memoized, so this reads them without recursing.
+				this.#chains.set(top, this.#attributes(style));
+				stack.pop();
+				continue;
+			}
+			// A cycle makes the result depend on which style is read first, so it is refused.
+			if (this.#resolving.has(top)) throw new Error(`TTML style ${top} is part of a cycle`);
+			this.#resolving.add(top);
+			stack.push(...pending);
+		}
+		return this.#chains.get(id) ?? new Map();
 	}
 
 	// A specified style with its font size as a percentage of the video height. `parent` is the font
