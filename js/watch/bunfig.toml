@@ -1,3 +1,4 @@
 [test]
 # A test fails on a host-clock read or timer unless it installs Manual or calls hostTime().
-preload = ["../clock/src/preload.ts"]
+# Bun has no DOMParser, which the TTML decoder parses with.
+preload = ["../clock/src/preload.ts", "./src/text/ttml/dom.preload.ts"]

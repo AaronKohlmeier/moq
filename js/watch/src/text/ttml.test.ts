@@ -420,10 +420,10 @@ describe("refusals", () => {
 	});
 
 	it("refuses malformed XML, a DOCTYPE, and an unknown entity", () => {
-		refuses(tt(`<p begin="0s" end="1s">open`), /closed/);
+		refuses(tt(`<p begin="0s" end="1s">open`), /well-formed/);
 		refuses(`<!DOCTYPE tt [<!ENTITY x "y">]><tt xmlns="http://www.w3.org/ns/ttml"/>`, /DOCTYPE/);
-		refuses(tt(`<p begin="0s" end="1s">&x;</p>`), /entity/);
-		refuses(tt(`<p begin="0s" end="1s">&constructor;</p>`), /entity/);
+		refuses(tt(`<p begin="0s" end="1s">&x;</p>`), /well-formed/);
+		refuses(tt(`<p begin="0s" end="1s">&constructor;</p>`), /well-formed/);
 	});
 
 	it("refuses a document presenting more than four regions at once (IMSC 1.1 §7.12.1.3)", () => {

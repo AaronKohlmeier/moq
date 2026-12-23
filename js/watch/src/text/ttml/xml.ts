@@ -1,6 +1,12 @@
 /** The namespace the `xml:` prefix is bound to. */
 export const XML_NAMESPACE = "http://www.w3.org/XML/1998/namespace";
 
+const TTML = "http://www.w3.org/ns/ttml";
+const XMLNS = "http://www.w3.org/2000/xmlns/";
+const ELEMENT_NODE = 1;
+const TEXT_NODE = 3;
+const CDATA_SECTION_NODE = 4;
+
 /** A parsed element. Attribute keys are `{namespace}local` when prefixed, else the bare local name. */
 export type Element = {
 	name: string;
@@ -9,198 +15,50 @@ export type Element = {
 	children: (Element | string)[];
 };
 
-/** How much of a document the parser accepts before refusing it. */
+/** How much of a document the walk accepts before refusing it. */
 export type Limits = {
 	elements: number;
 	depth: number;
 	attributes: number;
 };
 
-const NAME = /[\p{L}_][\p{L}\p{N}_.\-:\u00B7]*/uy;
-const SPACE = /[ \t\r\n]*/y;
-const ENTITIES: Record<string, string> = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" };
-
 /**
- * Parse a well-formed XML document into its root element, refusing a DOCTYPE, an unknown entity, an
- * unbound prefix, or anything past `limits`.
+ * Parse a TTML document with the browser's `DOMParser` and copy its `tt` root out of the DOM,
+ * refusing a DOCTYPE, a parse error, another root, an unbound prefix, or anything past `limits`.
  *
- * Comments and processing instructions are dropped; CDATA becomes text. No external resource is
- * ever fetched, so a document is only as large as its own bytes.
+ * Chromium and Firefox both expand the entities a DOCTYPE declares, so a document mentioning a
+ * DOCTYPE or an entity declaration never reaches the parser. The engines cap only nesting depth, so
+ * the walk caps elements, depth and attributes.
+ * Comments and processing instructions are dropped and CDATA becomes text. The parsed nodes are only
+ * read, never placed in the page.
  */
 export function parse(text: string, limits: Limits): Element {
-	return new Parser(text.replace(/^\uFEFF/, ""), limits).document();
-}
+	if (/<!\s*(DOCTYPE|ENTITY)/i.test(text)) throw new Error("XML DOCTYPE is refused");
+	const doc = new DOMParser().parseFromString(text.replace(/^\uFEFF/, ""), "application/xml");
+	// Gecko and the spec make `parsererror` the root; Chromium inserts it into the partial tree.
+	if (doc.getElementsByTagNameNS("*", "parsererror").length > 0) throw new Error("XML is not well-formed");
+	const root = doc.documentElement;
+	if (root?.namespaceURI !== TTML || root.localName !== "tt") throw new Error("TTML root is not a tt element");
+	let elements = 0;
 
-class Parser {
-	#text: string;
-	#limits: Limits;
-	#at = 0;
-	#elements = 0;
-
-	constructor(text: string, limits: Limits) {
-		this.#text = text;
-		this.#limits = limits;
-	}
-
-	document(): Element {
-		this.#misc();
-		if (!this.#text.startsWith("<", this.#at)) throw new Error("XML has no root element");
-		const root = this.#element(new Map([["xml", XML_NAMESPACE]]), 1);
-		this.#misc();
-		if (this.#at !== this.#text.length) throw new Error("XML has content after the root element");
-		return root;
-	}
-
-	// Whitespace, comments, and processing instructions outside the root.
-	#misc(): void {
-		for (;;) {
-			this.#space();
-			if (this.#text.startsWith("<?", this.#at)) this.#skip("?>");
-			else if (this.#text.startsWith("<!--", this.#at)) this.#skip("-->");
-			else if (this.#text.startsWith("<!", this.#at)) throw new Error("XML DOCTYPE is refused");
-			else return;
-		}
-	}
-
-	#element(scope: Map<string, string>, depth: number): Element {
-		if (depth > this.#limits.depth) throw new Error("XML nests too deeply");
-		if (++this.#elements > this.#limits.elements) throw new Error("XML has too many elements");
-		this.#at++; // <
-		const qname = this.#name();
-
-		const raw: [string, string][] = [];
-		for (;;) {
-			const spaced = this.#space();
-			if (this.#text.startsWith("/>", this.#at) || this.#text.startsWith(">", this.#at)) break;
-			if (!spaced) throw new Error("XML attributes must be separated by whitespace");
-			const name = this.#name();
-			this.#space();
-			this.#expect("=");
-			this.#space();
-			raw.push([name, this.#value()]);
-			if (raw.length > this.#limits.attributes) throw new Error("XML element has too many attributes");
-		}
-
-		// Namespace declarations apply to the element that carries them, so read them first.
-		let inner = scope;
-		for (const [name, value] of raw) {
-			if (name === "xmlns" || name.startsWith("xmlns:")) {
-				if (inner === scope) inner = new Map(scope);
-				inner.set(name === "xmlns" ? "" : name.slice(6), value);
-			}
-		}
-
-		const [prefix, local] = split(qname);
-		const namespace = prefix === undefined ? inner.get("") || undefined : resolve(inner, prefix);
+	const walk = (node: globalThis.Element, depth: number): Element => {
+		if (depth > limits.depth) throw new Error("XML nests too deeply");
+		if (++elements > limits.elements) throw new Error("XML has too many elements");
+		if (node.attributes.length > limits.attributes) throw new Error("XML element has too many attributes");
+		if (node.prefix && !node.namespaceURI) throw new Error(`XML prefix ${node.prefix} is not bound`);
 		const attributes = new Map<string, string>();
-		for (const [name, value] of raw) {
-			if (name === "xmlns" || name.startsWith("xmlns:")) continue;
-			const [attrPrefix, attrLocal] = split(name);
-			const key = attrPrefix === undefined ? attrLocal : `{${resolve(inner, attrPrefix)}}${attrLocal}`;
-			if (attributes.has(key)) throw new Error(`XML attribute ${name} is repeated`);
-			attributes.set(key, value);
+		for (const attr of Array.from(node.attributes)) {
+			if (attr.namespaceURI === XMLNS) continue;
+			if (attr.prefix && !attr.namespaceURI) throw new Error(`XML prefix ${attr.prefix} is not bound`);
+			attributes.set(attr.namespaceURI ? `{${attr.namespaceURI}}${attr.localName}` : attr.localName, attr.value);
 		}
-
-		const element: Element = { name: local, namespace, attributes, children: [] };
-		if (this.#text.startsWith("/>", this.#at)) {
-			this.#at += 2;
-			return element;
+		const children: (Element | string)[] = [];
+		for (const child of Array.from(node.childNodes)) {
+			if (child.nodeType === ELEMENT_NODE) children.push(walk(child as globalThis.Element, depth + 1));
+			else if (child.nodeType === TEXT_NODE || child.nodeType === CDATA_SECTION_NODE)
+				children.push(child.nodeValue ?? "");
 		}
-		this.#at++; // >
-
-		for (;;) {
-			const lt = this.#text.indexOf("<", this.#at);
-			if (lt < 0) throw new Error(`XML element ${qname} is not closed`);
-			if (lt > this.#at) element.children.push(decode(this.#text.slice(this.#at, lt)));
-			this.#at = lt;
-			if (this.#text.startsWith("</", this.#at)) {
-				this.#at += 2;
-				if (this.#name() !== qname) throw new Error(`XML element ${qname} is closed by another`);
-				this.#space();
-				this.#expect(">");
-				return element;
-			}
-			if (this.#text.startsWith("<!--", this.#at)) this.#skip("-->");
-			else if (this.#text.startsWith("<?", this.#at)) this.#skip("?>");
-			else if (this.#text.startsWith("<![CDATA[", this.#at)) {
-				const end = this.#text.indexOf("]]>", this.#at);
-				if (end < 0) throw new Error("XML CDATA is not closed");
-				element.children.push(this.#text.slice(this.#at + 9, end));
-				this.#at = end + 3;
-			} else if (this.#text.startsWith("<!", this.#at)) throw new Error("XML declaration inside an element");
-			else element.children.push(this.#element(inner, depth + 1));
-		}
-	}
-
-	#name(): string {
-		NAME.lastIndex = this.#at;
-		const match = NAME.exec(this.#text);
-		if (!match) throw new Error("XML name expected");
-		this.#at = NAME.lastIndex;
-		return match[0];
-	}
-
-	#value(): string {
-		const quote = this.#text[this.#at];
-		if (quote !== '"' && quote !== "'") throw new Error("XML attribute value must be quoted");
-		const end = this.#text.indexOf(quote, this.#at + 1);
-		if (end < 0) throw new Error("XML attribute value is not closed");
-		const value = this.#text.slice(this.#at + 1, end);
-		if (value.includes("<")) throw new Error("XML attribute value contains <");
-		this.#at = end + 1;
-		// Literal whitespace normalizes; whitespace a character reference writes stays (XML 1.0 §3.3.3).
-		return decode(value.replace(/[\t\r\n]/g, " "));
-	}
-
-	#space(): boolean {
-		SPACE.lastIndex = this.#at;
-		SPACE.exec(this.#text);
-		const moved = SPACE.lastIndex > this.#at;
-		this.#at = SPACE.lastIndex;
-		return moved;
-	}
-
-	#expect(token: string): void {
-		if (!this.#text.startsWith(token, this.#at)) throw new Error(`XML expected ${token}`);
-		this.#at += token.length;
-	}
-
-	#skip(end: string): void {
-		const at = this.#text.indexOf(end, this.#at);
-		if (at < 0) throw new Error(`XML ${end} is missing`);
-		this.#at = at + end.length;
-	}
-}
-
-function split(qname: string): [string | undefined, string] {
-	const colon = qname.indexOf(":");
-	if (colon < 0) return [undefined, qname];
-	const prefix = qname.slice(0, colon);
-	const local = qname.slice(colon + 1);
-	if (!prefix || !local || local.includes(":")) throw new Error(`XML name ${qname} is malformed`);
-	return [prefix, local];
-}
-
-function resolve(scope: Map<string, string>, prefix: string): string {
-	const namespace = scope.get(prefix);
-	if (!namespace) throw new Error(`XML prefix ${prefix} is not bound`);
-	return namespace;
-}
-
-// Replace character and predefined entity references, refusing any other.
-function decode(text: string): string {
-	if (!text.includes("&")) return text;
-	return text.replace(/&([^;&]*);?/g, (match, name: string) => {
-		if (!match.endsWith(";")) throw new Error("XML entity is not terminated");
-		if (Object.hasOwn(ENTITIES, name)) return ENTITIES[name];
-		const code = /^#x[0-9a-fA-F]+$/.test(name)
-			? Number.parseInt(name.slice(2), 16)
-			: /^#[0-9]+$/.test(name)
-				? Number.parseInt(name.slice(1), 10)
-				: Number.NaN;
-		if (!Number.isInteger(code) || code < 1 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
-			throw new Error(`XML entity &${name}; is not supported`);
-		}
-		return String.fromCodePoint(code);
-	});
+		return { name: node.localName, namespace: node.namespaceURI ?? undefined, attributes, children };
+	};
+	return walk(root, 1);
 }

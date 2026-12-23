@@ -95,7 +95,6 @@ export type Document = {
 export function document(text: string): Document {
 	if (text.length > MAX_LENGTH) throw new Error(`TTML document exceeds ${MAX_LENGTH} characters`);
 	const root = Xml.parse(text, LIMITS);
-	if (root.namespace !== TTML || root.name !== "tt") throw new Error("TTML root is not a tt element");
 	return new Decoder(root).document();
 }
 
